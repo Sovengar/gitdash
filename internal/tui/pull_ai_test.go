@@ -225,7 +225,7 @@ func TestPullAIArgvFromTheMarkerReal(t *testing.T) {
 	m := newTestModel(t, []discovery.Project{p}, map[string]gitstatus.Snapshot{dir: snapClean()})
 	m.cfg.AICommands = map[string]string{"pull": "jcode -run {prompt}"}
 
-	prompt, err := discovery.MarkerPrompt(dir, m.cfg.Marker, "pull")
+	prompt, err := discovery.MarkerPrompt(m.cfg, dir, "pull")
 	if err != nil {
 		t.Fatalf("MarkerPrompt: %v", err)
 	}

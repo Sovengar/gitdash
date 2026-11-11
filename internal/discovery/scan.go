@@ -16,7 +16,9 @@ import (
 )
 
 type Project struct {
-	Path           string
+	Path string
+	// FromConfig marks a repo whose metadata comes from [repos."<dir>"] instead of a marker file: the TUI must refuse to rewrite a marker it no longer reads.
+	FromConfig     bool
 	Name           string
 	PrimaryGroup   string
 	SecondaryGroup string
@@ -68,7 +70,20 @@ func Scan(cfg config.Config) ([]Project, error) {
 			continue
 		}
 		seen[abs] = true
-		projects = append(projects, inspect(abs, cfg.Marker))
+		projects = append(projects, inspect(abs, cfg))
+	}
+
+	// [repos."<dir>"] is the same listing with the whole marker in the config: an entry is a project even when no marker exists, and it REPLACES the marker of a repo the walk already found, so the metadata the user reads in one place is the metadata gitdash uses.
+	for _, dir := range sortedRepoDirs(cfg.RepoEntries) {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			errs = append(errs, fmt.Sprintf("unreadable repo: %s", dir))
+			continue
+		}
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		projects = append(projects, inspect(dir, cfg))
 	}
 
 	// slices.SortFunc instead of sort.Slice: the three-way comparator is idiomatic and hides no path comparison inside a closure.
@@ -99,21 +114,36 @@ func scanRoot(root string, cfg config.Config) []Project {
 		if path != root && (isHidden(d.Name()) || exclude[d.Name()]) {
 			return fs.SkipDir
 		}
-		if hasMarker(path, cfg.Marker) {
-			projects = append(projects, inspect(path, cfg.Marker))
+		if hasMarker(path, cfg.Marker) || hasRepoEntry(cfg, path) {
+			projects = append(projects, inspect(path, cfg))
 		}
 		return nil
 	})
 	return projects
 }
 
-func inspect(dir, marker string) Project {
+func inspect(dir string, cfg config.Config) Project {
 	p := Project{
 		Path: dir,
 		Name: filepath.Base(dir),
 	}
 
-	metadata, err := parseMarker(filepath.Join(dir, marker))
+	// The config entry wins over the marker entirely (no field-by-field merge): a half-merged metadata nobody can read off one place is worse than repeating a key.
+	if entry, ok := repoEntry(cfg, dir); ok {
+		p.FromConfig = true
+		if entry.Name != "" {
+			p.Name = entry.Name
+		}
+		p.PrimaryGroup = entry.PrimaryGroup
+		if entry.PrimaryGroup != "" {
+			p.SecondaryGroup = entry.SecondaryGroup
+		}
+		p.SyncBranch = entry.SyncBranch
+		p.HasRepo, p.IsWorktree, p.MainRepo = classifyRepo(dir)
+		return p
+	}
+
+	metadata, err := parseMarker(filepath.Join(dir, cfg.Marker))
 	if err != nil {
 		// A listed repo may carry no marker; a missing one is not malformed, an unreadable or broken one still warns.
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -130,16 +160,46 @@ func inspect(dir, marker string) Project {
 		p.SyncBranch = metadata.SyncBranch
 	}
 
+	p.HasRepo, p.IsWorktree, p.MainRepo = classifyRepo(dir)
+	return p
+}
+
+func classifyRepo(dir string) (hasRepo, isWorktree bool, mainRepo string) {
 	switch k, main := classifyGit(filepath.Join(dir, ".git")); k {
 	case gitDir:
-		p.HasRepo = true
+		return true, false, ""
 	case gitFile:
-		p.HasRepo = true
-		p.IsWorktree = true
-		p.MainRepo = main
+		return true, true, main
 	default:
+		return false, false, ""
 	}
-	return p
+}
+
+// A no-op for every caller when the config declares no [repos] entries, which is the case for every config written before the table existed.
+func repoEntry(cfg config.Config, dir string) (config.RepoConfig, bool) {
+	if len(cfg.RepoEntries) == 0 {
+		return config.RepoConfig{}, false
+	}
+	entry, ok := cfg.RepoEntries[filepath.Clean(dir)]
+	return entry, ok
+}
+
+func hasRepoEntry(cfg config.Config, dir string) bool {
+	_, ok := repoEntry(cfg, dir)
+	return ok
+}
+
+// Sorted so the projects (and therefore the cache and the rendered order) do not depend on map iteration.
+func sortedRepoDirs(entries map[string]config.RepoConfig) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	dirs := make([]string, 0, len(entries))
+	for dir := range entries {
+		dirs = append(dirs, dir)
+	}
+	slices.Sort(dirs)
+	return dirs
 }
 
 // The old `group` key is gone with no fallback: hard rename on purpose.
@@ -156,9 +216,12 @@ type markerAIAction struct {
 	Prompt string `toml:"prompt"`
 }
 
-// A missing marker is not an error (empty prompt) but an unreadable or malformed one is, so the TUI warns instead of launching blind.
-func MarkerPrompt(dir, marker, action string) (string, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, marker))
+// A missing marker is not an error (empty prompt) but an unreadable or malformed one is, so the TUI warns instead of launching blind. A [repos] entry owns the repo's prompt the same way it owns every other field: the marker is not read at all.
+func MarkerPrompt(cfg config.Config, dir, action string) (string, error) {
+	if entry, ok := repoEntry(cfg, dir); ok {
+		return entry.AI[action].Prompt, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, cfg.Marker))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil

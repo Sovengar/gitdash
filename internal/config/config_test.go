@@ -704,3 +704,132 @@ command = "echo hi"
 		t.Errorf("AIAgentFor(visual) = %+v, want no harness", agent)
 	}
 }
+
+// The legacy array must keep working byte for byte: every config written before [repos] existed uses it.
+func TestReposArrayStillParsed(t *testing.T) {
+	cfg, warn := LoadFrom(write(t, `repos = ["~/dev/api", "/tmp/other"]`))
+	if warn != "" {
+		t.Fatalf("warn = %q", warn)
+	}
+	if len(cfg.Repos) != 2 || filepath.Base(cfg.Repos[0]) != "api" || cfg.Repos[1] != "/tmp/other" {
+		t.Errorf("repos = %v", cfg.Repos)
+	}
+	if len(cfg.RepoEntries) != 0 {
+		t.Errorf("RepoEntries = %v, want none", cfg.RepoEntries)
+	}
+}
+
+// [repos."<dir>"] is the whole marker in the config: groups, name, sync branch and the AI prompt must land, keyed by the expanded absolute directory.
+func TestRepoEntriesDecoded(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cfg, warn := LoadFrom(write(t, `
+[repos."~/dev/work/api"]
+name = "api-renamed"
+primary_group = "vsocial"
+secondary_group = "backend"
+sync_branch = "deploy/OCT26"
+
+[repos."~/dev/work/api".ai.pull]
+prompt = "review the diff"
+`))
+	if warn != "" {
+		t.Fatalf("warn = %q", warn)
+	}
+	dir := filepath.Join(home, "dev", "work", "api")
+	entry, ok := cfg.RepoEntries[dir]
+	if !ok {
+		t.Fatalf("RepoEntries = %v, want the expanded %s", cfg.RepoEntries, dir)
+	}
+	if entry.Name != "api-renamed" || entry.PrimaryGroup != "vsocial" || entry.SecondaryGroup != "backend" || entry.SyncBranch != "deploy/OCT26" {
+		t.Errorf("entry = %+v", entry)
+	}
+	if entry.AI["pull"].Prompt != "review the diff" {
+		t.Errorf("ai prompt = %+v", entry.AI)
+	}
+}
+
+func TestRepoEntriesRelativeKey(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, warn := LoadFrom(write(t, "[repos.\"../proyecto/api\"]\nprimary_group = \"x\"\n"))
+	if warn != "" {
+		t.Fatalf("warn = %q", warn)
+	}
+	want := filepath.Join(filepath.Dir(cwd), "proyecto", "api")
+	if _, ok := cfg.RepoEntries[want]; !ok {
+		t.Errorf("RepoEntries = %v, want %s", cfg.RepoEntries, want)
+	}
+}
+
+// Two spellings of one directory would make the loser's metadata vanish with no warning: fail the whole key instead.
+func TestRepoEntriesDuplicateKeysWarn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	_, warn := LoadFrom(write(t, `
+[repos."~/dup"]
+primary_group = "a"
+
+[repos."`+filepath.Join(home, "dup")+`"]
+primary_group = "b"
+`))
+	if !strings.Contains(warn, "resolve to") {
+		t.Errorf("warn = %q, want a duplicate-directory warning", warn)
+	}
+}
+
+// A number where a table belongs is a config mistake, and the warning must say which shape is accepted.
+func TestReposWrongShapeWarns(t *testing.T) {
+	_, warn := LoadFrom(write(t, `repos = 3`))
+	if !strings.Contains(warn, "array of paths") {
+		t.Errorf("warn = %q, want the accepted shapes", warn)
+	}
+}
+
+func TestReposMixedOrNonTableShapesWarn(t *testing.T) {
+	tests := []struct{ name, body, want string }{
+		{"array with a number", `repos = ["/tmp/a", 3]`, "array of paths"},
+		{"plain value inside repos", "[repos]\nx = 3", "must be a table"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, warn := LoadFrom(write(t, tt.body))
+			if !strings.Contains(warn, tt.want) {
+				t.Errorf("warn = %q, want %q", warn, tt.want)
+			}
+		})
+	}
+}
+
+// A typed value where a field expects a string is the config writer's mistake, and the warning must come from the entry, not from the library's wording.
+func TestRepoEntryWrongFieldTypeWarns(t *testing.T) {
+	_, warn := LoadFrom(write(t, "[repos.\"/tmp/a\"]\nprimary_group = 3\n"))
+	if !strings.Contains(warn, "toml") {
+		t.Errorf("warn = %q, want the decode error surfaced", warn)
+	}
+}
+
+// Without HOME a `~` key cannot be resolved, and a silent literal "~" would point at a directory that does not exist.
+func TestRepoEntryTildeWithoutHomeWarns(t *testing.T) {
+	t.Setenv("HOME", "")
+	_, warn := LoadFrom(write(t, "[repos.\"~/api\"]\nprimary_group = \"g\"\n"))
+	if !strings.Contains(warn, "home") {
+		t.Errorf("warn = %q, want a home-directory error", warn)
+	}
+}
+
+// A relative key rides on the CWD, and a CWD that is gone must fail loudly instead of resolving to something arbitrary.
+func TestRepoEntryRelativeKeyWithDeadCwdWarns(t *testing.T) {
+	dead := t.TempDir()
+	path := write(t, "[repos.\"sub/api\"]\nprimary_group = \"g\"\n")
+	t.Chdir(dead)
+	if err := os.RemoveAll(dead); err != nil {
+		t.Fatal(err)
+	}
+	_, warn := LoadFrom(path)
+	if !strings.Contains(warn, "path") {
+		t.Errorf("warn = %q, want a path-resolution error", warn)
+	}
+}

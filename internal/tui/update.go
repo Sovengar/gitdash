@@ -498,6 +498,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.nameOpen = false
 			m.nameInput.Blur()
 			m.nameInput.SetValue("")
+			// Same reason as the sync-branch pick: a [repos] entry owns the name, so a marker write would be silently overridden.
+			if m.fromConfigOf(path) {
+				return m, m.toastCmd(toastError, m.nameOf(path)+": name lives in the config [repos] entry, not in the repo")
+			}
 			if err := discovery.SetMarkerName(path, m.cfg.Marker, value); err != nil {
 				return m, m.toastCmd(toastError, fmt.Sprintf("marker write failed: %v", err))
 			}

@@ -58,6 +58,20 @@ exclude     = ["node_modules", "target", "vendor", "dist", "build", "out",
 editor      = "vi"        # $EDITOR when it is set
 sync_branch = "main"     # reference branch for the SYNC column
 
+# ── Whole marker in the config ───────────────────────────
+# [repos."<absolute dir>"] replaces that repo's
+# .gitdash.toml entirely (name, groups, sync_branch,
+# [ai.<action>].prompt) and needs no marker file at all —
+# the case of a repo whose config must stay uncommitted.
+# ~ expands; relative keys resolve against the CWD.
+# [repos."~/dev/work/api"]
+# name = "api"
+# primary_group = "vsocial"
+# secondary_group = "backend"
+# sync_branch = "deploy/OCT26"
+# [repos."~/dev/work/api".ai.pull]
+# prompt = "review the diff"
+
 [fetch]
 auto        = true    # automatic fetch after every scan/rescan
 concurrency = 4       # fetches in parallel (batches)
@@ -304,7 +318,16 @@ normal repo, `.git` file = worktree (tagged `[wt]`), no `.git` = visible as
 roots (or without a marker) still appears. A listed repo without a marker is
 still a repo; when the marker exists it keeps providing the name, groups and
 sync branch. A repo found by both the walk and `repos` is listed once. An
-unreadable entry warns and never aborts the scan. The derived states: `clean`, `dirty`, `ahead`, `behind`, `diverged`,
+unreadable entry warns and never aborts the scan.
+
+`repos` accepts **two shapes**: the array of paths above, and a table of
+`[repos."<absolute dir>"]` entries carrying the whole marker — `name`,
+`primary_group`, `secondary_group`, `sync_branch` and `[ai.<action>].prompt`.
+An entry **replaces** that repo's `.gitdash.toml` (no field-by-field merge) and
+needs no marker file at all, which is how a repo keeps its groups out of a
+public commit. Because the config then owns those fields, `c n` (rename) and the
+`cs` sync-branch pick refuse with a message instead of writing a marker the
+config would shadow. The derived states: `clean`, `dirty`, `ahead`, `behind`, `diverged`,
 `no-upstream`, `detached`, `no repo`, `error` — ordered attention-first.
 
 ## Development

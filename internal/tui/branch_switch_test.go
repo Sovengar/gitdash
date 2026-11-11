@@ -907,3 +907,29 @@ func TestBranchSyncMarkerWriteFails(t *testing.T) {
 		t.Errorf("a failed write recollected: %v", m.running)
 	}
 }
+
+// Same ownership rule as the rename: a [repos] entry is the source of truth for sync_branch, so the picker refuses instead of writing a marker the config would shadow.
+func TestBranchSyncRefusedForConfigDeclaredRepo(t *testing.T) {
+	dir, _ := testutil.NewRepo(t, false)
+	m := newTestModel(t,
+		[]discovery.Project{{Path: dir, Name: "demo", HasRepo: true, SyncBranch: "main", FromConfig: true}},
+		map[string]gitstatus.Snapshot{dir: snapOnBranch("feature")})
+	m.picker = pickerOn(dir, pickerModeSync, "s", pickerBranches("develop", "main"), "feature")
+
+	m, cmd := press(m, "enter")
+	if m.picker != nil {
+		t.Error("the picker stayed open: the pick was refused")
+	}
+	if cmd == nil {
+		t.Fatal("the refusal must toast")
+	}
+	if nm, ok := cmd().(notifyMsg); !ok || nm.level != toastError || !strings.Contains(nm.text, "config [repos]") {
+		t.Errorf("notification = %v, want an error naming the config entry", cmd())
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gitdash.toml")); !os.IsNotExist(err) {
+		t.Errorf("marker exists (%v): the write must not happen", err)
+	}
+	if m.projects[0].SyncBranch != "main" {
+		t.Errorf("sync branch = %q, want it unchanged", m.projects[0].SyncBranch)
+	}
+}

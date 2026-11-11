@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"gitdash/internal/config"
 	"gitdash/internal/discovery"
 )
 
@@ -25,7 +26,7 @@ func TestLoadSaveRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := Load(path, ".gitdash.toml")
+	got := Load(path, config.Defaults())
 	if len(got) != 2 {
 		t.Fatalf("load = %d, want 2", len(got))
 	}
@@ -51,7 +52,7 @@ func TestLoadDiscardsStale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := Load(path, ".gitdash.toml")
+	got := Load(path, config.Defaults())
 	if len(got) != 1 || got[0].Name != "live" {
 		t.Errorf("got = %+v", got)
 	}
@@ -62,7 +63,7 @@ func TestLoadCorruptSilent(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load(path, ".gitdash.toml"); got != nil {
+	if got := Load(path, config.Defaults()); got != nil {
 		t.Errorf("got = %+v, want nil without crashing", got)
 	}
 }
@@ -72,7 +73,7 @@ func TestLoadWrongVersion(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"version":99,"repos":[]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load(path, ".gitdash.toml"); got != nil {
+	if got := Load(path, config.Defaults()); got != nil {
 		t.Errorf("future version accepted: %+v", got)
 	}
 }
@@ -83,7 +84,7 @@ func TestLoadV2Ignored(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load(path, ".gitdash.toml"); got != nil {
+	if got := Load(path, config.Defaults()); got != nil {
 		t.Errorf("cache v2 accepted: %+v", got)
 	}
 }
@@ -139,7 +140,7 @@ func TestLoadDiscardsInputWithoutPath(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := Load(path, ".gitdash.toml")
+	got := Load(path, config.Defaults())
 	if len(got) != 1 {
 		t.Fatalf("Load returned %d repos, want 1: %+v", len(got), got)
 	}
@@ -167,7 +168,7 @@ func TestSaveCreatesTheMissingDirectories(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	got := Load(path, ".gitdash.toml")
+	got := Load(path, config.Defaults())
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("the file was not written: %v", err)
@@ -183,4 +184,29 @@ func TestSaveCreatesTheMissingDirectories(t *testing.T) {
 		t.Errorf("repos = %+v, want the only saved project", f.Repos)
 	}
 	_ = got
+}
+
+// A repo declared only in the config has no marker file, so marker existence alone would erase it from the instant paint and the row would blink out until the rescan finished.
+func TestLoadKeepsConfigDeclaredRepoWithoutMarker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repos.json")
+	proj := discovery.Project{Path: filepath.Join(t.TempDir(), "private-thing"), Name: "private-thing", HasRepo: true}
+	if err := Save(path, []discovery.Project{proj}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Defaults()
+	cfg.RepoEntries = map[string]config.RepoConfig{proj.Path: {Name: "private-thing"}}
+
+	got := Load(path, cfg)
+	if len(got) != 1 || got[0].Path != proj.Path {
+		t.Fatalf("load = %+v, want the config-declared repo kept", got)
+	}
+	if !got[0].FromConfig {
+		t.Error("FromConfig = false, want true: the config owns it, so the TUI must refuse marker writes")
+	}
+
+	got = Load(path, config.Defaults())
+	if len(got) != 0 {
+		t.Errorf("load = %+v, want the marker-less repo dropped when no entry declares it", got)
+	}
 }

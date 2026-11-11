@@ -359,7 +359,7 @@ func TestClassifyGitWorktree(t *testing.T) {
 
 func TestMarkerPromptWithoutMarkerNotIsError(t *testing.T) {
 	dir := t.TempDir()
-	p, err := MarkerPrompt(dir, ".gitdash.toml", "pull")
+	p, err := MarkerPrompt(config.Defaults(), dir, "pull")
 	if err != nil {
 		t.Errorf("MarkerPrompt without a marker = %v, want nil (no prompt is no error)", err)
 	}
@@ -396,7 +396,7 @@ func TestScanJumpsDirectoryUnreadable(t *testing.T) {
 func TestMarkerPromptMalformedIsError(t *testing.T) {
 	dir := t.TempDir()
 	writeMarker(t, dir, "name = [broken\n")
-	p, err := MarkerPrompt(dir, ".gitdash.toml", "pull")
+	p, err := MarkerPrompt(config.Defaults(), dir, "pull")
 	if err == nil {
 		t.Fatal("MarkerPrompt with a malformed marker = nil, want an error (the file is broken)")
 	}
@@ -430,7 +430,7 @@ func TestMarkerPromptWithMarkerNotReadableIsError(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".gitdash.toml"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p, err := MarkerPrompt(dir, ".gitdash.toml", "pull")
+	p, err := MarkerPrompt(config.Defaults(), dir, "pull")
 	if err == nil {
 		t.Fatal("MarkerPrompt with a marker that is a directory = nil, want an error")
 	}
@@ -475,7 +475,7 @@ func TestParseMarkerUnreadablePropagatesTheError(t *testing.T) {
 	if errors.Is(err, os.ErrNotExist) {
 		t.Errorf("error = %v, want EISDIR and not ENOENT", err)
 	}
-	p := inspect(dir, ".gitdash.toml")
+	p := inspect(dir, config.Defaults())
 	if p.MarkerErr == "" {
 		t.Errorf("MarkerErr empty, want the read error: %+v", p)
 	}

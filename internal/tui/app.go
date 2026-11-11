@@ -397,7 +397,7 @@ func New(cfg config.Config) Model {
 	m.scanning = true
 
 	if path, err := cache.Path(); err == nil {
-		m.projects = cache.Load(path, cfg.Marker)
+		m.projects = cache.Load(path, cfg)
 	}
 	// The load splits both spaces by prefix: WorktreePrefix keys go to `expanded` (true = expanded), the rest to `collapsed` (true = collapsed).
 	if store != nil {
@@ -889,7 +889,7 @@ func (m *Model) startPullAICmd(path string) tea.Cmd {
 	if prev, busy := m.running[path]; busy {
 		return m.toastCmd(toastWarning, fmt.Sprintf("%s already running in %s", prev, m.nameOf(path)))
 	}
-	prompt, err := discovery.MarkerPrompt(path, m.cfg.Marker, "pull")
+	prompt, err := discovery.MarkerPrompt(m.cfg, path, "pull")
 	if err != nil {
 		return m.toastCmd(toastWarning, "marker error — fix .gitdash.toml first")
 	}
@@ -1132,6 +1132,16 @@ func (m *Model) renameProject(path, name string) {
 		m.projects[i].Name = name
 		return
 	}
+}
+
+// fromConfigOf answers whether [repos."<dir>"] owns this repo's metadata: a marker write would then be shadowed by the config, so the caller refuses instead of writing a file nothing reads.
+func (m *Model) fromConfigOf(path string) bool {
+	for _, p := range m.projects {
+		if p.Path == path {
+			return p.FromConfig
+		}
+	}
+	return false
 }
 
 func (m *Model) nameOf(path string) string {

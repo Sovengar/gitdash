@@ -27,14 +27,30 @@ type Keybindings map[string]string
 
 type Commands map[string]string
 
+// RepoConfig is one entry of [repos."<dir>"]: the metadata a .gitdash.toml would carry, kept in the global config instead so a repo needs no committed marker file.
+type RepoConfig struct {
+	Name           string `toml:"name"`
+	PrimaryGroup   string `toml:"primary_group"`
+	SecondaryGroup string `toml:"secondary_group"`
+	SyncBranch     string `toml:"sync_branch"`
+	// AI carries the prompt only, exactly like the marker: the executable lives under [ai] and never in a per-repo entry.
+	AI map[string]RepoAIAction `toml:"ai"`
+}
+
+type RepoAIAction struct {
+	Prompt string `toml:"prompt"`
+}
+
 type Config struct {
 	Marker string
 	Roots  []string
 	// Repos lists explicit repo paths, scanned in addition to the marker walk; the marker is optional there.
-	Repos      []string
-	Exclude    []string
-	Editor     string
-	SyncBranch string
+	Repos []string
+	// RepoEntries is [repos."<dir>"]: a whole marker per repo, keyed by absolute directory. An entry REPLACES that repo's marker file and needs none at all, which is how a repo keeps its groups out of a public commit.
+	RepoEntries map[string]RepoConfig
+	Exclude     []string
+	Editor      string
+	SyncBranch  string
 	// SyncBranchExplicit tells a hand-written sync_branch from an inherited default: a default is a guess the repo can disprove, a declared branch is not.
 	SyncBranchExplicit bool
 	FetchAuto          bool
@@ -72,9 +88,10 @@ type fetchConfig struct {
 }
 
 type fileConfig struct {
-	Marker      *string                   `toml:"marker"`
-	Roots       []string                  `toml:"roots"`
-	Repos       []string                  `toml:"repos"`
+	Marker *string  `toml:"marker"`
+	Roots  []string `toml:"roots"`
+	// Repos is decoded by hand because it accepts BOTH shapes: the legacy array of paths and the table of per-repo metadata. A struct cannot hold both, and breaking the array would break every existing config.
+	Repos       toml.Primitive            `toml:"repos"`
 	Exclude     []string                  `toml:"exclude"`
 	Editor      *string                   `toml:"editor"`
 	SyncBranch  *string                   `toml:"sync_branch"`
@@ -106,7 +123,8 @@ func LoadFrom(path string) (Config, string) {
 	}
 
 	var fc fileConfig
-	if _, err := toml.Decode(string(raw), &fc); err != nil {
+	md, err := toml.Decode(string(raw), &fc)
+	if err != nil {
 		return cfg, fmt.Sprintf("config: %v", err)
 	}
 	// Warnings accumulate because a config can be fine almost everywhere and still have one dead key.
@@ -118,8 +136,13 @@ func LoadFrom(path string) (Config, string) {
 	if fc.Roots != nil {
 		cfg.Roots = expandAll(fc.Roots)
 	}
-	if fc.Repos != nil {
-		cfg.Repos = expandAll(fc.Repos)
+	if md.IsDefined("repos") {
+		repos, entries, err := decodeRepos(md, fc.Repos)
+		if err != nil {
+			return cfg, fmt.Sprintf("config: repos: %v", err)
+		}
+		cfg.Repos = expandAll(repos)
+		cfg.RepoEntries = entries
 	}
 	if fc.Exclude != nil {
 		cfg.Exclude = fc.Exclude
@@ -258,10 +281,71 @@ func Defaults() Config {
 		Keybindings:      DefaultKeybindings(),
 		Commands:         DefaultCommands(),
 		// No default AI binary: the feature is opt-in, so without `command` or `harness` the AI action can only warn.
-		AICommands: map[string]string{},
-		AIAgents:   map[string]AIAgent{},
-		Forges:     DefaultForges(),
+		AICommands:  map[string]string{},
+		AIAgents:    map[string]AIAgent{},
+		RepoEntries: map[string]RepoConfig{},
+		Forges:      DefaultForges(),
 	}
+}
+
+// decodeRepos accepts repos = ["<path>", ...] (paths only, marker still used) and [repos."<dir>"] (whole metadata), because one key cannot be both an array and a table: the shape decides, and anything else is an error instead of a guess. The generic decode is what tells the shapes apart: decoding an int into a slice or a table succeeds with an empty result, so the type of the decoded value is the only honest signal.
+func decodeRepos(md toml.MetaData, prim toml.Primitive) ([]string, map[string]RepoConfig, error) {
+	// The decode error is not returned separately: a value the library cannot hand back in its generic form is simply not one of the accepted shapes, and one message for both is one thing to document.
+	var shape any
+	if err := md.PrimitiveDecode(prim, &shape); err == nil {
+		switch value := shape.(type) {
+		case []any:
+			paths := make([]string, 0, len(value))
+			for _, elem := range value {
+				path, ok := elem.(string)
+				if !ok {
+					return nil, nil, fmt.Errorf("must be an array of paths or a table of [repos.\"<dir>\"] entries")
+				}
+				paths = append(paths, path)
+			}
+			return paths, map[string]RepoConfig{}, nil
+		case map[string]any:
+			// The shape is checked before the typed decode: decoding a scalar into RepoConfig fails with a library message instead of one naming the accepted shape.
+			for dir, elem := range value {
+				if _, ok := elem.(map[string]any); !ok {
+					return nil, nil, fmt.Errorf("%q: an entry must be a table of keys, not a value", dir)
+				}
+			}
+			var raw map[string]RepoConfig
+			if err := md.PrimitiveDecode(prim, &raw); err != nil {
+				return nil, nil, err
+			}
+			out := make(map[string]RepoConfig, len(raw))
+			for dir, entry := range raw {
+				abs, err := resolveRepoDir(dir)
+				if err != nil {
+					return nil, nil, fmt.Errorf("%q: %w", dir, err)
+				}
+				if _, dup := out[abs]; dup {
+					return nil, nil, fmt.Errorf("%q and another key both resolve to %s", dir, abs)
+				}
+				out[abs] = entry
+			}
+			return nil, out, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("must be an array of paths or a table of [repos.\"<dir>\"] entries")
+}
+
+// resolveRepoDir is the one place a [repos] key becomes the absolute directory the scan compares against: `~` expands and a relative path is taken against the CWD, so later lookups are plain string equality.
+func resolveRepoDir(key string) (string, error) {
+	if len(key) >= 2 && key[0] == '~' && (key[1] == '/' || key[1] == filepath.Separator) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("could not resolve home directory: %w", err)
+		}
+		key = filepath.Join(home, key[2:])
+	}
+	abs, err := filepath.Abs(key)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve path: %w", err)
+	}
+	return filepath.Clean(abs), nil
 }
 
 func expandAll(in []string) []string {

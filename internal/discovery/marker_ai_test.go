@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"gitdash/internal/config"
 	"gitdash/internal/testutil"
 )
 
@@ -20,7 +21,7 @@ func TestMarkerPromptReadsAIPull(t *testing.T) {
 	testutil.Init(t, dir)
 	writeMarker(t, dir, "[ai.pull]\nprompt = \"fix the rebase\"\n")
 
-	got, err := MarkerPrompt(dir, ".gitdash.toml", "pull")
+	got, err := MarkerPrompt(config.Defaults(), dir, "pull")
 	if err != nil {
 		t.Fatalf("err = %v, want nil", err)
 	}
@@ -34,14 +35,14 @@ func TestMarkerPromptMissing(t *testing.T) {
 	testutil.Init(t, dir)
 	testutil.Marker(t, dir, "api", "", "", false)
 
-	got, err := MarkerPrompt(dir, ".gitdash.toml", "pull")
+	got, err := MarkerPrompt(config.Defaults(), dir, "pull")
 	if err != nil || got != "" {
 		t.Errorf("prompt/err = %q/%v, want empty/nil", got, err)
 	}
 }
 
 func TestMarkerPromptWithoutFile(t *testing.T) {
-	got, err := MarkerPrompt(t.TempDir(), ".gitdash.toml", "pull")
+	got, err := MarkerPrompt(config.Defaults(), t.TempDir(), "pull")
 	if err != nil || got != "" {
 		t.Errorf("prompt/err = %q/%v, want empty/nil", got, err)
 	}
@@ -52,7 +53,7 @@ func TestMarkerPromptMalformed(t *testing.T) {
 	testutil.Init(t, dir)
 	writeMarker(t, dir, "name = [broken\n")
 
-	if _, err := MarkerPrompt(dir, ".gitdash.toml", "pull"); err == nil {
+	if _, err := MarkerPrompt(config.Defaults(), dir, "pull"); err == nil {
 		t.Error("expected an error with a malformed marker")
 	}
 }

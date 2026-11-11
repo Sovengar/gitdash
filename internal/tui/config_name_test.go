@@ -123,3 +123,42 @@ func TestConfigPromptNamesTheNameVariant(t *testing.T) {
 		t.Errorf("prompt = %q, want the n name variant", got)
 	}
 }
+
+// A repo declared in [repos."<dir>"] has no marker to write, and a marker written anyway would be shadowed: the TUI must refuse instead of saving a file nothing reads.
+func TestConfigNameRefusedForConfigDeclaredRepo(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, ".gitdash.toml")
+	m := newTestModel(t,
+		[]discovery.Project{{Path: dir, Name: filepath.Base(dir), HasRepo: true, FromConfig: true}},
+		map[string]gitstatus.Snapshot{dir: snapOnBranch("main")})
+	m, _ = press(m, "c")
+	m, _ = press(m, "n")
+	m = typeText(m, "renamed")
+	m, cmd := press(m, "enter")
+
+	if cmd == nil {
+		t.Fatal("the refusal must toast: a silent no-op reads like a bug")
+	}
+	if nm, ok := cmd().(notifyMsg); !ok || nm.level != toastError || !strings.Contains(nm.text, "config [repos]") {
+		t.Errorf("notification = %v, want an error naming the config entry", cmd())
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("marker exists (%v): the write must not happen", err)
+	}
+	if m.projects[0].Name != filepath.Base(dir) {
+		t.Errorf("name = %q, want it unchanged", m.projects[0].Name)
+	}
+}
+
+// The lookup must answer for a path that is no longer in the list (a repo removed by the rescan under the overlay): false, not a panic.
+func TestFromConfigOfUnknownPath(t *testing.T) {
+	m := newTestModel(t,
+		[]discovery.Project{{Path: "/tmp/known", Name: "known", HasRepo: true, FromConfig: true}},
+		map[string]gitstatus.Snapshot{"/tmp/known": snapOnBranch("main")})
+	if m.fromConfigOf("/tmp/known") != true {
+		t.Error("fromConfigOf(known) = false, want the project's flag")
+	}
+	if m.fromConfigOf("/tmp/unknown") {
+		t.Error("fromConfigOf(unknown) = true, want false")
+	}
+}

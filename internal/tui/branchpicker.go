@@ -139,6 +139,12 @@ func (m Model) selectPickerBranch() (tea.Model, tea.Cmd) {
 		return m, m.openWorktreeCmd(p.path, p.refreshPath, target, false)
 	}
 
+	// A repo declared in [repos."<dir>"] has no marker to write: the config replaces it entirely, so the pick is refused loudly instead of saving a file nothing reads.
+	if m.fromConfigOf(p.path) {
+		m.picker = nil
+		return m, m.toastCmd(toastError, m.nameOf(p.path)+": sync_branch lives in the config [repos] entry, not in the repo")
+	}
+
 	// The marker keeps the ref AS PICKED: a remote entry must stay `origin/X`, since the sync
 	// comparison resolves it with rev-list/log and `X` alone may not exist locally.
 	m.recordPickerIntent(p, "branch_sync")

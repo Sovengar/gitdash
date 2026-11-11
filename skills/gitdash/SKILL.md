@@ -50,6 +50,14 @@ The first `g` only arms the prefix (a prompt in the keybinds line, `esc` cancels
 
 `roots` in `~/.config/gitdash/config.toml` are walked for `.gitdash.toml`. `repos` lists extra paths explicitly, so a repo outside the roots or without a marker still appears; the marker stays optional and wins for name, groups, and sync branch. A path found twice is listed once, and an unreadable entry only warns.
 
+`repos` has two shapes: an array of paths, or a table `[repos."<absolute dir>"]`
+with the whole marker (`name`, `primary_group`, `secondary_group`,
+`sync_branch`, `[repos."<dir>".ai.<action>].prompt`). An entry REPLACES that
+repo's `.gitdash.toml` and needs no marker file, so metadata can stay out of a
+public commit. `~` expands; relative keys resolve against the CWD. While an
+entry owns a repo, `c n` and the sync-branch pick refuse (the config cannot be
+written from the TUI) — edit the config file instead. A missing directory warns.
+
 ## Batch Rule
 
 Use a preview or status command before a batched mutation. Report every repository separately; never infer that one successful repository proves the others are safe.

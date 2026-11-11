@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"gitdash/internal/config"
 	"gitdash/internal/discovery"
 )
 
@@ -40,8 +41,8 @@ func Path() (string, error) {
 	return filepath.Join(dir, DirName, FileName), nil
 }
 
-// A corrupt or unknown-version cache yields an empty list without error.
-func Load(path, marker string) []discovery.Project {
+// A corrupt or unknown-version cache yields an empty list without error. A [repos] entry keeps its project even without a marker file, because the config — not the marker — is then the source of truth.
+func Load(path string, cfg config.Config) []discovery.Project {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
@@ -55,11 +56,13 @@ func Load(path, marker string) []discovery.Project {
 		if e.Path == "" {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(e.Path, marker)); err != nil {
+		_, fromConfig := cfg.RepoEntries[filepath.Clean(e.Path)]
+		if _, err := os.Stat(filepath.Join(e.Path, cfg.Marker)); err != nil && !fromConfig {
 			continue
 		}
 		projects = append(projects, discovery.Project{
 			Path:           e.Path,
+			FromConfig:     fromConfig,
 			Name:           e.Name,
 			PrimaryGroup:   e.PrimaryGroup,
 			SecondaryGroup: e.SecondaryGroup,
