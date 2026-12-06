@@ -1,0 +1,10 @@
+# Allocation budget for the benchmarks. One line per benchmark:
+#   <name> <max allocs/op> <max bytes/op>
+#
+# These numbers are the ALLOCATION profile of the code, not a timing: they do not
+# change with the runner, so the perf stage can hold them. ns/op is printed and
+# never gated. When a change improves the numbers, lower the budget in the SAME
+# commit; when it needs more, justify it there instead of editing this silently.
+BenchmarkParsePorcelain 62 11840
+BenchmarkParseLog 38 5376
+BenchmarkParseRefs 8 8912
