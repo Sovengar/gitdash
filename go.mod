@@ -8,7 +8,7 @@ require (
 	charm.land/lipgloss/v2 v2.0.6
 	github.com/BurntSushi/toml v1.6.0
 	github.com/charmbracelet/x/ansi v0.11.8
-	github.com/sovengar/agentbridge v0.3.0
+	github.com/sovengar/agentbridge v0.3.1
 )
 
 require (
