@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -333,10 +334,19 @@ func TestMainInSubprocess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the subprocess wrote no counters into %s: %v", coverDir, err)
 	}
+	// The block starts at the func line on older toolchains and at the first
+	// statement inside it on newer ones (Go 1.27 moved it one line lower), so the
+	// assertion reads the block RANGE instead of its first line.
 	want := mainFuncLine(t)
+	blockRE := regexp.MustCompile(`cmd/gitdash/main\.go:(\d+)\.\d+,(\d+)\.\d+`)
 	var tieneMain bool
 	for _, l := range strings.Split(string(raw), "\n") {
-		if strings.Contains(l, fmt.Sprintf("cmd/gitdash/main.go:%d.", want)) {
+		m := blockRE.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		start, _ := strconv.Atoi(m[1])
+		if start == want || start == want+1 {
 			tieneMain = true
 		}
 	}
