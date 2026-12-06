@@ -8,7 +8,7 @@ BIN         := bin/gitdash
 PKG         := ./cmd/gitdash
 
 # Same version dbx uses; run with `go run`, no global binary.
-GOLANGCI_LINT_VERSION := v2.13.2
+GOLANGCI_LINT_VERSION := v2.15.0
 # Pinned like the linter: a gate, not a latest-resolution surprise.
 GOVULNCHECK_VERSION := v1.10.0
 MUTATE_BASE ?= main
@@ -52,11 +52,15 @@ vet: ## go vet
 	$(GO) vet ./...
 
 # lint: fmt-check + golangci-lint; govet runs inside it, the `vet` target above is manual.
-lint: fmt-check ## gofmt + golangci-lint (version pinned, always via go run)
+lint: ## golangci-lint only (pinned, always via go run); formatting is fmt-check
 	$(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
 
+# The suite creates throwaway repos and the code under test shells out to git, so an
+# operator's global config (merge.ff=only is the known offender) must not leak in.
+TEST_GIT_ENV := GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
 test: ## Runs the test suite with -race (same class as CI)
-	$(GO) test -race -count=1 ./...
+	$(TEST_GIT_ENV) $(GO) test -race -count=1 ./...
 
 test-race: test ## Alias of test: the suite already runs with -race
 
@@ -99,7 +103,7 @@ bench-check: ## Gate: the allocation budget in scripts/bench-budget.txt
 package: ## Cross-compiles the release artifacts into dist/ + checksums
 	@scripts/package.sh
 
-check: build lint test smoke ## build + lint + test + acceptance (equivalent to CI's gate)
+check: fmt-check build lint scan test smoke ## the CI gate: fmt, build, lint, scan, test, acceptance
 	@echo "check OK"
 
 all: check test-race ## check + test-race
