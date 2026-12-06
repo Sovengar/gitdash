@@ -312,11 +312,13 @@ func TestMainInSubprocess(t *testing.T) {
 		cmd := exec.CommandContext(context.Background(), bin)
 		cmd.Env = append(os.Environ(), "XDG_CONFIG_HOME="+dir, "GOCOVERDIR="+coverDir)
 		cmd.Stdin = strings.NewReader("")
-		done := make(chan error, 1)
+		// A closed channel, not the error: this test only asserts that the process
+		// TERMINATES, and a TUI without a terminal exits non-zero on purpose.
+		done := make(chan struct{})
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		go func() { done <- cmd.Wait() }()
+		go func() { _ = cmd.Wait(); close(done) }()
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
