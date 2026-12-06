@@ -202,13 +202,14 @@ a hole. Green and verified with 6 cases.
 
 - [x] `scripts/diff-coverage.sh` — this change's diff at 100% (whoever touches the
       code tests it; the old code does not block a PR)
-- [x] `scripts/coverage-floor` — the total's floor, committed, only goes up
+- [ ] ~~`scripts/coverage-floor`~~ — REMOVED: a floor on the project total is
+      not a gate (2026-12-04); only the diff is enforced, the total is printed
 - [x] `make coverage` / `make coverage-check` — `-coverpkg ./...` + the profile of
       `main()`'s subprocess
 - [x] CI step, with `fetch-depth: 0` (without history the diff is a no-op and the
       gate approves in silence)
 
-State: **diff 100% (368/368) · total 98.17% · floor 98.17%**
+State: **diff 100% (368/368) · total 98.17%, printed and never enforced (no floor)**
 
 The failures it had and how they were detected, because they were all **silent
 passes**:

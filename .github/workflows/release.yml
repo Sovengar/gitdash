@@ -1,0 +1,111 @@
+name: Release
+
+# The CD half of the pipeline: a tag publishes an artifact, and the artifact it
+# publishes is the one CI already built and tested -- a PROMOTION, not a rebuild.
+#
+# That is the whole point: the binary in the release page is byte-for-byte the one
+# that passed Lint, Test, the acceptance smoke and the coverage gate on that
+# commit. If no successful CI run exists for the tagged commit, this workflow
+# refuses to publish: no green run, no release.
+#
+# What the tag buys: it must be reachable from the default branch, so only code
+# that went through the gate can be published, and a published version is never
+# overwritten.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release (must already be pushed)
+        required: true
+
+# Least privilege by default; the Release job needs the release and the artifact.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  Release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # contents: write creates the release; actions: read finds and downloads the
+      # tested artifact of the tagged commit.
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the tag must be proven reachable from the default branch.
+          fetch-depth: 0
+
+      # A tag on an unmerged commit would publish code that never passed the gate.
+      - name: Tag is on the default branch
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "${{ github.event.repository.default_branch }}"
+          if ! git merge-base --is-ancestor "refs/tags/$TAG" "FETCH_HEAD"; then
+            echo "::error::$TAG is not reachable from ${{ github.event.repository.default_branch }}; refusing to publish"
+            exit 1
+          fi
+
+      # The tested artifact lives in the CI run of this exact commit. --event push
+      # picks the commit-stage run, not a PR run of the same sha.
+      - name: Find the CI run that tested this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          echo "tag $TAG -> $sha"
+          list="$(gh run list --workflow ci.yml --event push --commit "$sha" --status success --limit 1 --json databaseId -q '.[0].databaseId // empty')"
+          if [ -z "$list" ]; then
+            echo "::error title=No tested artifact::commit $sha has no successful CI run, so there is no tested binary to promote. Re-run ci.yml on that commit, or tag a commit that passed."
+            exit 1
+          fi
+          echo "CI run $list tested $sha"
+          echo "RUN_ID=$list" >> "$GITHUB_ENV"
+
+      # Promotion, not rebuild: the artifact of the run above, nothing else.
+      - name: Download the tested artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # Fails loudly if the artifact expired (retention 90 days) instead of
+          # silently building something no test ever saw.
+          gh run download "$RUN_ID" -n release-artifacts -D dist
+          ls -l dist
+
+      # The checksums were written by the commit stage, so verifying them proves the
+      # downloaded bytes are the uploaded ones.
+      - name: Verify the checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c checksums.txt
+          cat checksums.txt
+
+      # Refuses to overwrite: a published version is immutable.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; published versions are immutable"
+            exit 1
+          fi
+          gh release create "$TAG" dist/*.tar.gz dist/checksums.txt \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag

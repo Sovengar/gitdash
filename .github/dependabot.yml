@@ -8,3 +8,14 @@ updates:
     labels:
       - dependencies
       - ci
+
+  # The Go modules: the other half of the supply chain. `make scan` (govulncheck)
+  # finds code that is CALLED and vulnerable; this finds outdated dependencies
+  # before they become one, and opens a PR that the gate tests like any other.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies

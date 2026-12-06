@@ -29,11 +29,19 @@ go mod tidy                                        # after adding deps
 ```
 
 ```bash
-make coverage-check                                # coverage profile + gate (diff at 100%, total with a floor)
+make coverage-check                                # coverage profile + gate (diff at 100%, no total floor)
 make mutate-all                                    # manual, only if needed; the gate itself runs in CI
 bash scripts/mutate_test.sh                        # the gate's red paths (<1s)
 bash scripts/watchdog_test.sh                      # the mutation supervisor (also a CI step)
 ./scripts/gen-fixtures.sh                          # regenerates testdata/playground
+make smoke                                         # the CI acceptance stage, on bin/gitdash
+make init                                          # wires .githooks (core.hooksPath) + tools check
+make pre-push                                      # the CI commit stage, before pushing
+scripts/watch-ci.sh <PR>                           # blocks until the remote verdict (0 green, 1 red, 2 could not watch)
+make bench                                         # ns/op, B/op, allocs/op (no gate)
+make bench-check                                   # gate: the allocation budget (perf.yml runs it)
+make fmt-check                                     # gofmt only: seconds, no network (CI runs it before lint)
+make scan                                          # govulncheck, pinned (the non-required `Vuln` job runs it)
 bin/gitdash --print                                # one-shot table mode
 # TUI smoke test (see Gotcha 3):
 tmux new-session -d -s gd 'XDG_CONFIG_HOME=<tmp> bin/gitdash' && sleep 3 && tmux capture-pane -t gd -p
@@ -60,38 +68,59 @@ before working on gitdash; a feature absent from it does not exist for them.
 
 ## CI and `main`'s protection
 
-Two workflows, three required checks: `Lint`, `Test` and `Mutation`. Neither
-workflow uses `paths` filters.
+Three workflow files, one gate. `ci.yml` is the gate (required checks: `Lint`,
+`Test`, `Mutation`); `release.yml` publishes what CI built and tested;
+`perf.yml` is the capacity stage (weekly, informational). There is no `paths` filter and
+no twin "CI fast" file: two lists drift, and a skipped required workflow leaves
+its checks pending forever.
 
-### `CI` (`.github/workflows/ci.yml`) — every PR, and pushes to `main`
+### `CI` (`.github/workflows/ci.yml`) — every push, every branch, and every PR
 
-The gate. `Mutation` is a job of this file.
+`push: branches: ['**']` plus `pull_request` is what makes the commit stage
+exist without anyone opening a PR. The job-level `if:` decides how far a run
+goes, never a filter on the file:
 
-### `CI fast` (`.github/workflows/ci-fast.yml`) — every commit on a branch
+- push on any branch → `Lint` + `Test` (the per-commit signal).
+- non-draft PR → `Lint` + `Test` + `Mutation` (the gate).
 
-Build + unit tests, no lint, no mutation. Not required: a red never blocks a
-merge and a green never authorises one. Integration tests, when they arrive, go
-in `ci.yml` (dbx already does it behind `DBX_SKIP_DOCKER=1`).
+`Lint` ∥ `Test`: two runners, not three. `concurrency.group` is
+`ci-${{ github.head_ref || github.ref_name }}`, so the push run and the PR run of
+one branch share a group and a new commit cancels the stale one instead of
+running it twice; `main` is exempt from cancellation.
 
-Two jobs, not three: `Lint` ∥ `Build`+`Test`, so a run asks for two runners
-instead of three.
+Integration tests, when they arrive, are a step of `Test` (dbx already gates its
+real-PostgreSQL tests behind `DBX_SKIP_DOCKER=1`).
 
 - **`Lint`**: `make lint` → fmt-check (gofmt) + golangci-lint **v2.13.2** (pinned
   in the Makefile; no `.golangci.yml`, so the default set: errcheck, govet,
   ineffassign, staticcheck, unused). `make vet` stays as a manual target. Longest
   job (~112s) and therefore the one that sets the wall clock.
-- **`Test`**: four steps.
-  1. `go build ./...` — the compile gate.
-  2. `go test -race -count=1 -coverpkg ./... -coverprofile=coverage.out ./...`
+  It also runs the vulnerability scan (`make scan` → govulncheck
+  `v1.10.0`, pinned in the Makefile): a known vulnerability in code the
+  module really calls is red in the commit stage, not a monthly surprise.
+- **`Test`**: eight steps.
+  1. `make build` — the artifact, FIRST. Everything downstream tests this file,
+     so a green `Test` means the binary works, not merely that sources compile.
+  2. `go build ./...` — the full-tree compile gate: `make build` only reaches
+     what the binary imports.
+  3. `go test -race -count=1 -coverpkg ./... -coverprofile=coverage.out ./...`
      (the whole suite, no `-short`). Fixtures are built under `t.TempDir()` with
      `internal/testutil`, so CI needs no `make fixtures`.
-  3. `Coverage of the subprocess`: `go build -cover` + `GOCOVERDIR` for `func
+  4. `Acceptance smoke` → `scripts/smoke.sh bin/gitdash`: the real artifact in a
+     throwaway XDG tree, with its own generated repos, asserting the table paints
+     and that an unknown flag exits non-zero. Seconds.
+  5. `Coverage of the subprocess`: `go build -cover` + `GOCOVERDIR` for `func
      main()`, which calls `os.Exit` and cannot run inside the test binary.
      `-coverpkg ./...` is what puts the cross packages in the profile (97.30%
      without it, 98.17% with it).
-  4. `Coverage gate` → `scripts/diff-coverage.sh`: the PR's diff at 100% and the
-     total against `scripts/coverage-floor` (only goes up). The base is the
-     explicit merge-base, hence `fetch-depth: 0`.
+  6. `Coverage gate` → `scripts/diff-coverage.sh`: the PR's diff at 100%
+     against the explicit merge-base, hence `fetch-depth: 0`. The project total is
+     printed as information and never enforced: there is no total floor, because
+     a number a single change cannot move usefully is not a gate.
+  7. `Package release artifacts`: cross-compiles the four targets with
+     `CGO_ENABLED=0` and writes `checksums.txt`.
+  8. `Upload release artifacts`: the `release-artifacts` artifact (90-day
+     retention). This is the binary the release PROMOTES; nothing rebuilds it later.
 
 ### `Mutation` — a job of `ci.yml`, non-draft PRs only
 
@@ -173,12 +202,79 @@ CI's diff profile.
   the PR path.
 - `delete_branch_on_merge=true`: GitHub deletes the remote branch on merge.
 
-### Waiting for CI
+### `Release` (`.github/workflows/release.yml`) — promote, never rebuild
 
-To follow a PR's checks, wait with `gh run watch <run-id> --exit-status` (or
-`gh pr checks <n> --watch`). Never `sleep` + `gh pr checks`: runs go stale after
-a force-push and the id has to be asked for again.
+`push: tags: ['v*']` is the only trigger that publishes, plus a `workflow_dispatch`
+with an existing tag as input. Three refusals before anything is published:
 
+- the tag must be an ancestor of the default branch (`git merge-base --is-ancestor`),
+- the tagged commit must have a successful `ci.yml` run (`--event push`), because that
+  run is where the tested binary lives,
+- the version must not exist yet: published versions are immutable.
+
+The artifact is then DOWNLOADED from that run (`gh run download -n release-artifacts`),
+verified against the `checksums.txt` the commit stage wrote, and attached to the
+release. There is no rebuild: the binary on the release page is byte-for-byte the
+one that passed Lint, Test, the smoke and the coverage gate. If the artifact has
+expired (90-day retention), re-run `ci.yml` on that commit; nothing in this
+workflow compiles.
+
+Rollback is the previous tag: open its release, download the tarball, check it
+against `checksums.txt`, install it. Nothing is ever overwritten, so a bad release
+is undone by pointing at an older one, not by deleting the new one.
+
+### `Perf` (`.github/workflows/perf.yml`) — the capacity stage, separate
+
+`schedule` (Mondays 04:00 UTC) plus `workflow_dispatch`; NOT a required check, so a red
+here is a signal for the next change, never a merge blocker. It runs
+`scripts/bench-gate.sh`, which gates **allocations** (`allocs/op` and `B/op` against
+`scripts/bench-budget.txt`) and prints `ns/op` as information only: a timing threshold
+on a shared runner goes stale, an allocation budget does not. A budgeted benchmark
+that stops running is red, and so is a benchmark with no budget line.
+
+The benchmarks live next to the parsers that run once per repo per refresh
+(`internal/gitstatus/bench_test.go`). Locally: `make bench` (prints) and
+`make bench-check` (gates).
+
+### `Metrics` — a job of `ci.yml`, always reports
+
+`scripts/ci-metrics.sh` writes to the run summary: duration per stage of THIS run
+(which stage sets the wall clock), the red rate over the last runs of `main`, and the
+mean repair time (red → next green). It is `if: always()` with `needs: [Lint, Test]`
+and no required context: a reporting problem cannot block a merge, and the numbers
+still appear when a stage above is red.
+
+### Local parity: hooks and `make pre-push`
+
+One command mirrors the CI commit stage, in the same order, with the same tools:
+`make pre-push` builds the artifact and the full tree, lints, runs the whole
+suite ONCE with the race detector and a coverage profile, builds `main()`'s
+subprocess profile, smokes the built binary and gates the diff coverage.
+Mutation is NOT in it (it is the PR-only stage): run `make mutate-all-diff`.
+
+The hooks are committed in `.githooks/` and wired by `make init`
+(`git config core.hooksPath .githooks`):
+
+- `.githooks/pre-commit` — seconds: `gofmt` on the staged Go files plus `go vet`.
+- `.githooks/pre-push` — `exec make pre-push`, the commit stage above.
+
+There is no long-lived staging environment: the artifact is exercised in the
+throwaway XDG tree of the smoke, recreated on every run, and a rollback is
+installing the previous tag (see `Release`).
+
+Both are bypassable (`git push --no-verify`, `GITDASH_SKIP_PREPUSH=1`), because a
+hook is a convenience and CI is the authority. `but commit` does not run
+pre-commit hooks at all; `jj git push` runs nothing.
+
+### Watching the remote verdict
+
+`scripts/watch-ci.sh [PR]` blocks until the verdict exists and exits with the
+answer: **0** green, **1** red (printing each failing check with its URL), **2**
+could not watch. It asks the forge, not a run id, so a force-push does not stale
+it. Meant to run as a background job: the notification IS the answer.
+
+Never `sleep` + `gh pr checks` in a loop: the id goes stale and the wait is
+manual work.
 ## Architecture (data flow)
 
 ```
@@ -256,8 +352,9 @@ config → discovery (marker walk) → gitstatus (subprocess per repo, pool)
    - **Installed tools**: a `t.Skip("lazygit not installed")` skips the whole
      path and its statements never reach the profile. For an external tool use a
      **stub in the PATH** (like `forgeStub` for the forge CLIs), not a skip.
-   That is why `scripts/coverage-floor`'s floor is 100.00% and holds in both: it
-   is measured with a PATH without lazygit, not assumed.
+   Both profiles are 100.00% with and without lazygit in the PATH, which is why
+   the measured numbers match instead of one being assumed; the diff gate is what
+   enforces it, since there is no project-total floor.
 7. **textinput v2 with synthetic keys**: `tea.KeyPressMsg` needs `Code` AND
    `Text` — `Code` alone does not insert runes into the input.
 8. **The pull policy is the user's, not ours**: `commands.pull` goes **without

@@ -1,0 +1,13 @@
+#!/bin/sh
+# The CI commit stage, run locally before the push leaves the machine.
+#
+# Installed by `make init`, which points git at this directory
+# (`core.hooksPath=.githooks`). Nothing here is a copy of another hook: the
+# stages live in `make pre-push`, so local and CI cannot drift.
+#
+# Deliberately bypassable: `git push --no-verify` (or GITDASH_SKIP_PREPUSH=1).
+# A hook is a convenience, never the gate -- CI still refuses the merge. `but
+# commit` does not run pre-commit hooks at all, so CI is the only authority.
+set -e
+[ "${GITDASH_SKIP_PREPUSH:-0}" = "1" ] && exit 0
+exec make pre-push

@@ -20,7 +20,7 @@ testdata/playground/
 
 # Coverage: the merged profile, the binary counters of main()'s subprocess and
 # the instrumented binary that produces them. All three are artefacts of
-# `make coverage`; the floor lives in scripts/coverage-floor and IS committed.
+# `make coverage`. The allocation budget (scripts/bench-budget.txt) IS committed.
 .covmain/
 
 # Mutation testing (gremlins)

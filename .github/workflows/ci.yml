@@ -1,21 +1,30 @@
 name: CI
 
-# No `paths` filters: this runs on every PR and on every push to `main`.
+# ONE workflow. Every push on every branch and every pull request starts it; the job-level
+# `if:` below decides how far it goes, so a required check is never left pending by a
+# skipped workflow:
+#   - every push, every branch  -> Lint + Test (the per-commit signal)
+#   - non-draft pull request    -> Lint + Test + Mutation (the merge gate)
+# No twin "CI fast" file and no `paths:` filter: two lists drift, and a skipped required
+# workflow blocks the PR forever.
+
 on:
+  push:
+    branches: ['**']
   pull_request:
     # ready_for_review: a draft flipped to ready reports Mutation too.
     types: [opened, synchronize, reopened, ready_for_review]
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # Least privilege by default; every job inherits this.
 permissions:
   contents: read
 
-# A new push cancels the previous run of the same ref; main is exempt.
+# Shared group for the push run and the PR run of the same branch (`head_ref` on a PR,
+# `ref_name` on a push), so a new commit cancels the stale one instead of doubling it.
+# main is exempt: its runs always finish.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -55,10 +64,22 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
+      # Build FIRST, once. Everything downstream tests this file, so a green Test
+      # means the artifact works, not merely that the sources compile.
+      - name: Build artifact
+        run: make build
+      # The full-tree compile gate, in addition to the artifact: `make build` only
+      # compiles what is reachable from the binary, this also covers the rest.
+      - name: Compile gate
+        run: go build ./...
       # Same suite as `make test` (no `-short`), atomic profile, `-count=1`.
       # `-coverpkg ./...` so cross-package helpers land in the profile too.
       - name: Test
         run: go test -race -count=1 -coverpkg ./... -coverprofile=coverage.out ./...
+      # The acceptance stage: the real binary, in a throwaway XDG tree, asserting the
+      # CLI contract both ways (the table paints, an error exits non-zero). Seconds.
+      - name: Acceptance smoke (built artifact)
+        run: scripts/smoke.sh bin/gitdash
       # main() runs in a subprocess: its counters live in GOCOVERDIR, not in the profile.
       - name: Coverage of the subprocess (main)
         if: always()
@@ -71,7 +92,8 @@ jobs:
             ./.covmain/gitdash --print >/dev/null 2>&1 || true
           go tool covdata textfmt -i=.covmain -o=.covmain/main.txt
           test -s .covmain/main.txt
-      # 100% of the touched lines against the merge-base, total against scripts/coverage-floor.
+      # 100% of the touched lines against the merge-base. The total is printed and
+      # never enforced: a project-total floor is not a gate.
       - name: Coverage gate
         run: |
           set -euo pipefail
@@ -91,6 +113,22 @@ jobs:
           echo "diff against the merge-base $merge_base ($base)"
           scripts/diff-coverage.sh coverage.out "$merge_base" -a "$PWD/.covmain/main.txt" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The artifact the release will PROMOTE. Built here, on the commit that the
+      # tests and the smoke just exercised, so a release never rebuilds.
+      # One script, three callers (this step, the release, make package): the
+      # target list cannot drift between them.
+      - name: Package release artifacts
+        run: scripts/package.sh
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-artifacts
+          # Tarballs AND the checksums the release verifies before publishing.
+          path: dist/*
+          if-no-files-found: error
+          # Longer than the default: a tag can land weeks after the commit passed.
+          retention-days: 90
 
 # -- Mutation ---------------------------------------------------------
 # Measured and decided by scripts/mutate.sh; this file carries paths, refs and budget.
@@ -178,3 +216,26 @@ jobs:
             ${{ steps.mutate.outputs.run_log }}
           if-no-files-found: ignore
           retention-days: 14
+
+# -- Metrics ----------------------------------------------------------
+# H3: the numbers of the pipeline itself. Informational, never a required check, so
+# a reporting problem cannot block a merge; it runs even when a stage above is red,
+# which is exactly when its numbers matter.
+
+  Metrics:
+    name: Metrics
+    if: always()
+    needs: [Lint, Test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Read the run's jobs and the history of ci.yml; no write anywhere.
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Stage durations and trends
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-metrics.sh

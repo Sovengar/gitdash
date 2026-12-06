@@ -1,0 +1,45 @@
+name: Perf
+
+# The capacity stage: benchmarks with a threshold, in a phase of their own.
+#
+# Why not in `ci.yml`: a benchmark is a measurement, and measurements on a shared
+# runner are noisy. It runs weekly and on demand, so a regression is caught within
+# a week instead of blocking every PR, and it is NOT a required check -- a red here
+# is a signal for the next change, not a merge blocker.
+#
+# The threshold is ALLOCATIONS, not time: allocs/op and B/op are properties of the
+# code and hold across runners, while ns/op moves with the machine. ns/op is still
+# printed, as information. The budget lives in scripts/bench-budget.txt.
+on:
+  schedule:
+    # Mondays 04:00 UTC, before the work week starts.
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  Benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      # The exit code is the verdict; the output goes to the job log AND the summary,
+      # so a red says which benchmark grew and by how much.
+      - name: Allocation budget
+        run: |
+          set -o pipefail
+          scripts/bench-gate.sh | tee -a "$GITHUB_STEP_SUMMARY"
